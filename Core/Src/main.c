@@ -21,6 +21,13 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include <stdio.h>
+
+#include "ssd1306/ssd1306.h"
+#include "ssd1306/ssd1306_tests.h"
+#include "ssd1306/ssd1306_fonts.h"
+
+#include "ds1307/ds1307.h"
 
 /* USER CODE END Includes */
 
@@ -54,11 +61,18 @@ static void MX_GPIO_Init(void);
 static void MX_I2C1_Init(void);
 static void MX_USART1_UART_Init(void);
 /* USER CODE BEGIN PFP */
-uint8_t adrs[128] = {0};
+
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+
+#define OLED_I2C__ADDR (3CU)
+#define RTC_I2C__ADDR (68U)
+#define EEPROM_I2C__ADDR (50U)
+#define BME_I2C__ADDR (76U)
+
+//#define SSD1306_WIDTH 64
 
 /* USER CODE END 0 */
 
@@ -95,23 +109,26 @@ int main(void)
   MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
 
-  for (uint8_t i=1; i<128; i++)
-    {
-  	  HAL_StatusTypeDef ret = HAL_I2C_IsDeviceReady(&hi2c1, (uint16_t)(i<<1), 3, 5);
-  	  if(ret == HAL_OK)
-  	  {
-  		  adrs[i] = i;
-  		  HAL_UART_Transmit(&huart1, &i, 1, 1000);
-  		  HAL_UART_Transmit(&huart1, (uint8_t *)"\n", 1, 1000);
-  	  }
-    }
-
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
+  ssd1306_Init();
+  DS1307_Init(&hi2c1);
+
+  char s_time[9];
   while (1)
   {
+	  uint8_t sec = DS1307_GetSecond();
+	  uint8_t min = DS1307_GetMinute();
+	  uint8_t hours = DS1307_GetHour();
+	  snprintf(s_time, 9, "%02d:%02d:%02d", hours, min, sec);
+
+	  ssd1306_SetCursor(8, 8);
+	  ssd1306_WriteString(s_time, Font_11x18, White);
+	  ssd1306_UpdateScreen();
+
+	  HAL_Delay(500);
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
