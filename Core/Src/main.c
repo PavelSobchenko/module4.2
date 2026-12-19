@@ -21,6 +21,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include <string.h>
 
 /* USER CODE END Includes */
 
@@ -31,6 +32,12 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+#define OLED_ADDR     (0x3C << 1)
+#define EEPROM_ADDR   (0x50 << 1)
+#define DEV68_ADDR    (0x68 << 1)
+#define DEV76_ADDR    (0x76 << 1)
+
+#define I2C_TIMEOUT_MS  100
 
 /* USER CODE END PD */
 
@@ -54,12 +61,20 @@ static void MX_GPIO_Init(void);
 static void MX_I2C1_Init(void);
 static void MX_USART1_UART_Init(void);
 /* USER CODE BEGIN PFP */
-uint8_t adrs[128] = {0};
+static void oled_cmd(const uint8_t *cmds, uint16_t len);
+static void oled_data(const uint8_t *data, uint16_t len);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+static void oled_set_area(uint8_t col_from, uint8_t col_to, uint8_t page_from, uint8_t page_to) {
+	  uint8_t cmds[] = {
+		  0x21, col_from, col_to,
+		  0x22, page_from, page_to
+	  };
+	  oled_cmd(cmds, sizeof(cmds));
+  }
 /* USER CODE END 0 */
 
 /**
@@ -95,16 +110,52 @@ int main(void)
   MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
 
-  for (uint8_t i=1; i<128; i++)
-    {
-  	  HAL_StatusTypeDef ret = HAL_I2C_IsDeviceReady(&hi2c1, (uint16_t)(i<<1), 3, 5);
-  	  if(ret == HAL_OK)
-  	  {
-  		  adrs[i] = i;
-  		  HAL_UART_Transmit(&huart1, &i, 1, 1000);
-  		  HAL_UART_Transmit(&huart1, (uint8_t *)"\n", 1, 1000);
-  	  }
-    }
+//  for (uint8_t i=1; i<128; i++)
+//    {
+//  	  HAL_StatusTypeDef ret = HAL_I2C_IsDeviceReady(&hi2c1, (uint16_t)(i<<1), 3, 5);
+//  	  if(ret == HAL_OK)
+//  	  {
+//  		  HAL_UART_Transmit(&huart1, &i, 1, 1000);
+//  		  HAL_UART_Transmit(&huart1, (uint8_t *)"\n", 1, 1000);
+//  	  }
+//    }
+
+  static const uint8_t init_cmds[] = {
+		  0xAE, // display off
+		  0xA8, 0x3F, // multiplex
+		  0x20, 0x00, // addressing mode
+		  0xD3, 0x00, // zero offset
+		  0x40, // starting line
+		  0xA1, 0xC8, // segment remap & scan diretion
+		  0xDA, 0x12, // COM pins: 128x64
+		  0x81, 0x00, // min contrast
+		  0xD9, 0xF1, // pre-charge
+		  0xDB, 0x20, // vcomh deselect level
+		  0x8D, 0x14, // charge pump
+  };
+  oled_cmd(init_cmds, sizeof(init_cmds));
+
+  // cleanup screen
+  oled_set_area(0, 127, 0, 7);
+  uint8_t zeros[128] = {0};
+  for (int page = 0; page < 8; page++)
+	  oled_data(zeros, sizeof(zeros));
+
+  oled_cmd((const uint8_t[]){0xAF}, 1);
+
+  uint8_t test_rect[48 * 6];
+  memset(test_rect, 0xFF, sizeof(test_rect));
+  oled_set_area(40, 87, 1, 6);
+  oled_data(test_rect, sizeof(test_rect));
+
+  oled_set_area(0, 15, 0, 0);
+  oled_data(test_rect, 16);
+//  for(size_t i = 1; i < 7; i++) {
+//	  oled_set_area(40, 87, i, i);
+//	  oled_data(test_rect, sizeof(test_rect));
+//  }
+//  oled_set_area(32, 95, 1, 6);
+//  oled_data(test_rect, sizeof(test_rect));
 
   /* USER CODE END 2 */
 
@@ -112,6 +163,10 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+	for (uint8_t line = 0; line < 64; line++) {
+		oled_cmd((const uint8_t[]){0x40 | line}, 1);
+		HAL_Delay(30);
+	}
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -248,6 +303,15 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+static void oled_cmd(const uint8_t *cmds, uint16_t len)
+{
+  HAL_I2C_Mem_Write(&hi2c1, OLED_ADDR, 0x00, I2C_MEMADD_SIZE_8BIT, (uint8_t *)cmds, len, I2C_TIMEOUT_MS);
+}
+
+static void oled_data(const uint8_t *data, uint16_t len)
+{
+  HAL_I2C_Mem_Write(&hi2c1, OLED_ADDR, 0x40, I2C_MEMADD_SIZE_8BIT, (uint8_t *)data, len, I2C_TIMEOUT_MS);
+}
 
 /* USER CODE END 4 */
 
