@@ -29,6 +29,8 @@
 
 #include "ds1307/ds1307.h"
 
+#include "bme280/bme280.h"
+
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -49,6 +51,8 @@
 /* Private variables ---------------------------------------------------------*/
 I2C_HandleTypeDef hi2c1;
 
+TIM_HandleTypeDef htim2;
+
 UART_HandleTypeDef huart1;
 
 /* USER CODE BEGIN PV */
@@ -60,6 +64,7 @@ void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_I2C1_Init(void);
 static void MX_USART1_UART_Init(void);
+static void MX_TIM2_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -72,8 +77,17 @@ static void MX_USART1_UART_Init(void);
 #define EEPROM_I2C__ADDR (50U)
 #define BME_I2C__ADDR (76U)
 
-//#define SSD1306_WIDTH 64
+static uint8_t bme_addr = BME280_I2C_ADDR_PRIM;
+static const char * const DAY_OF_WEEK[] = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
 
+#define SAMPLE_COUNT  UINT8_C(50)
+
+volatile uint8_t temp_update = 1;
+
+static int8_t get_temperature(struct bme280_dev *dev, int8_t *temp);
+static int8_t bme_read(uint8_t reg, uint8_t *data, uint32_t len, void *intf_ptr);
+static int8_t bme_write(uint8_t reg, const uint8_t *data, uint32_t len, void *intf_ptr);
+static void bme_delay_us(uint32_t period, void *intf_ptr);
 /* USER CODE END 0 */
 
 /**
@@ -107,6 +121,7 @@ int main(void)
   MX_GPIO_Init();
   MX_I2C1_Init();
   MX_USART1_UART_Init();
+  MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
 
   /* USER CODE END 2 */
@@ -116,18 +131,74 @@ int main(void)
   ssd1306_Init();
   DS1307_Init(&hi2c1);
 
+  struct bme280_dev dev = {0};
+  struct bme280_settings settings;
+
+  dev.intf     = BME280_I2C_INTF;
+  dev.intf_ptr = &bme_addr;
+  dev.read     = bme_read;
+  dev.write    = bme_write;
+  dev.delay_us = bme_delay_us;
+
+  bme280_init(&dev);
+  settings.filter = BME280_FILTER_COEFF_2;
+  settings.osr_h = BME280_OVERSAMPLING_1X;
+  settings.osr_p = BME280_OVERSAMPLING_1X;
+  settings.osr_t = BME280_OVERSAMPLING_1X;
+  settings.standby_time = BME280_STANDBY_TIME_0_5_MS;
+  bme280_set_sensor_settings(BME280_SEL_ALL_SETTINGS, &settings, &dev);
+  bme280_set_sensor_mode(BME280_POWERMODE_NORMAL, &dev);
+
+
   char s_time[9];
+  char s_date[15];
+  char s_temp[16];
+  uint8_t last_min = 0xFF;
+
+  HAL_TIM_Base_Start_IT(&htim2);
   while (1)
   {
 	  uint8_t sec = DS1307_GetSecond();
 	  uint8_t min = DS1307_GetMinute();
 	  uint8_t hours = DS1307_GetHour();
+
 	  snprintf(s_time, 9, "%02d:%02d:%02d", hours, min, sec);
 
 	  ssd1306_SetCursor(8, 8);
 	  ssd1306_WriteString(s_time, Font_11x18, White);
-	  ssd1306_UpdateScreen();
 
+	  for (uint8_t i = 0; i < sec / 5; i++) {
+		  ssd1306_FillCircle(8 + (i * 11), 31, 3, White);
+	  }
+
+	  if (last_min != min) {
+		  last_min = min;
+		  ssd1306_FillRectangle(0, 26, 127, 37, Black);
+
+		  uint8_t week_day = DS1307_GetDayOfWeek();
+		  uint8_t day = DS1307_GetDate();
+		  uint8_t month = DS1307_GetMonth();
+		  uint16_t year = DS1307_GetYear();
+
+		  snprintf(s_date, 15, "%s %02d.%02d.%04d", DAY_OF_WEEK[week_day], day, month, year);
+		  ssd1306_SetCursor(8, 38);
+		  ssd1306_WriteString(s_date, Font_7x10, White);
+	  }
+
+	  if (temp_update) {
+		  temp_update = 0;
+		  int8_t temperature = 0;
+		  int8_t bme_rslt = get_temperature(&dev, &temperature);
+		  if (bme_rslt == BME280_OK) {
+			  snprintf(s_temp, sizeof(s_temp), "Temp. %d (c)", temperature);
+		  } else {
+			  snprintf(s_temp, sizeof(s_temp), "BME err %4d ", bme_rslt);
+		  }
+		  ssd1306_SetCursor(8, 48);
+		  ssd1306_WriteString(s_temp, Font_7x10, White);
+	  }
+
+	  ssd1306_UpdateScreen();
 	  HAL_Delay(500);
     /* USER CODE END WHILE */
 
@@ -212,6 +283,51 @@ static void MX_I2C1_Init(void)
 }
 
 /**
+  * @brief TIM2 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM2_Init(void)
+{
+
+  /* USER CODE BEGIN TIM2_Init 0 */
+
+  /* USER CODE END TIM2_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+
+  /* USER CODE BEGIN TIM2_Init 1 */
+
+  /* USER CODE END TIM2_Init 1 */
+  htim2.Instance = TIM2;
+  htim2.Init.Prescaler = 15999;
+  htim2.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim2.Init.Period = 600000 -1;
+  htim2.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim2.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim2, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim2, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM2_Init 2 */
+
+  /* USER CODE END TIM2_Init 2 */
+
+}
+
+/**
   * @brief USART1 Initialization Function
   * @param None
   * @retval None
@@ -265,7 +381,47 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+	if (htim->Instance == TIM2) {
+		temp_update = 1;
+	}
+}
 
+static int8_t get_temperature(struct bme280_dev *dev, int8_t *temp)
+{
+    struct bme280_data comp_data;
+    int8_t rslt = bme280_get_sensor_data(BME280_TEMP, &comp_data, dev);
+
+    if (rslt == BME280_OK) {
+#ifdef BME280_DOUBLE_ENABLE
+        *temp = (int8_t)comp_data.temperature;
+#else
+        *temp = (int8_t)(comp_data.temperature / 100);
+#endif
+    }
+    return rslt;
+}
+
+static int8_t bme_read(uint8_t reg, uint8_t *data, uint32_t len, void *intf_ptr)
+{
+  uint8_t addr = *(uint8_t *)intf_ptr;
+  return HAL_I2C_Mem_Read(&hi2c1, addr << 1, reg, I2C_MEMADD_SIZE_8BIT,
+						  data, (uint16_t)len, 100) == HAL_OK ? BME280_OK : BME280_E_COMM_FAIL;
+}
+
+static int8_t bme_write(uint8_t reg, const uint8_t *data, uint32_t len, void *intf_ptr)
+{
+  uint8_t addr = *(uint8_t *)intf_ptr;
+  return HAL_I2C_Mem_Write(&hi2c1, addr << 1, reg, I2C_MEMADD_SIZE_8BIT,
+						   (uint8_t *)data, (uint16_t)len, 100) == HAL_OK ? BME280_OK : BME280_E_COMM_FAIL;
+}
+
+static void bme_delay_us(uint32_t period, void *intf_ptr)
+{
+  (void)intf_ptr;
+  HAL_Delay((period + 999) / 1000);
+}
 /* USER CODE END 4 */
 
 /**
