@@ -31,6 +31,8 @@
 
 #include "bme280/bme280.h"
 
+#include "ds18b20/ds18b20.h"
+
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -51,6 +53,7 @@
 /* Private variables ---------------------------------------------------------*/
 I2C_HandleTypeDef hi2c1;
 
+TIM_HandleTypeDef htim1;
 TIM_HandleTypeDef htim2;
 
 UART_HandleTypeDef huart1;
@@ -65,6 +68,7 @@ static void MX_GPIO_Init(void);
 static void MX_I2C1_Init(void);
 static void MX_USART1_UART_Init(void);
 static void MX_TIM2_Init(void);
+static void MX_TIM1_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -83,6 +87,7 @@ static const char * const DAY_OF_WEEK[] = { "Mon", "Tue", "Wed", "Thu", "Fri", "
 #define SAMPLE_COUNT  UINT8_C(50)
 
 volatile uint8_t temp_update = 1;
+
 
 static int8_t get_temperature(struct bme280_dev *dev, int8_t *temp);
 static int8_t bme_read(uint8_t reg, uint8_t *data, uint32_t len, void *intf_ptr);
@@ -122,6 +127,7 @@ int main(void)
   MX_I2C1_Init();
   MX_USART1_UART_Init();
   MX_TIM2_Init();
+  MX_TIM1_Init();
   /* USER CODE BEGIN 2 */
 
   /* USER CODE END 2 */
@@ -130,6 +136,7 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   ssd1306_Init();
   DS1307_Init(&hi2c1);
+  ds18b20_init(DS18B20_GPIO_Port, DS18B20_Pin, &htim1);
 
   struct bme280_dev dev = {0};
   struct bme280_settings settings;
@@ -153,8 +160,13 @@ int main(void)
   char s_time[9];
   char s_date[15];
   char s_temp[16];
+  char s_ds_temp[20] = "DS Temp. --";
   uint8_t last_min = 0xFF;
 
+  uint8_t is_ds_reading = 0;
+  float ds_temp = 0;
+
+  HAL_TIM_Base_Start(&htim1);
   HAL_TIM_Base_Start_IT(&htim2);
   while (1)
   {
@@ -195,11 +207,20 @@ int main(void)
 			  snprintf(s_temp, sizeof(s_temp), "BME err %4d ", bme_rslt);
 		  }
 		  ssd1306_SetCursor(8, 48);
-		  ssd1306_WriteString(s_temp, Font_7x10, White);
+		  ssd1306_WriteString(s_temp, Font_6x8, White);
 	  }
 
+	  ds18b20_status_t ds_status = ds18b20_read_temp(&ds_temp);
+	  if (ds_status == DS18B20_ERROR) {
+		  snprintf(s_ds_temp, sizeof(s_ds_temp), "DS18 err!      ");
+	  } else if (ds_status == DS18B20_OK) {
+		  snprintf(s_ds_temp, sizeof(s_ds_temp), "DS Temp. %d (c)", (int)ds_temp);
+	  }
+	  ssd1306_SetCursor(8, 56);
+	  ssd1306_WriteString(s_ds_temp, Font_6x8, White);
+
 	  ssd1306_UpdateScreen();
-	  HAL_Delay(500);
+//	  HAL_Delay(500);
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -279,6 +300,52 @@ static void MX_I2C1_Init(void)
   /* USER CODE BEGIN I2C1_Init 2 */
 
   /* USER CODE END I2C1_Init 2 */
+
+}
+
+/**
+  * @brief TIM1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM1_Init(void)
+{
+
+  /* USER CODE BEGIN TIM1_Init 0 */
+
+  /* USER CODE END TIM1_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+
+  /* USER CODE BEGIN TIM1_Init 1 */
+
+  /* USER CODE END TIM1_Init 1 */
+  htim1.Instance = TIM1;
+  htim1.Init.Prescaler = 16-1;
+  htim1.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim1.Init.Period = 65535;
+  htim1.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim1.Init.RepetitionCounter = 0;
+  htim1.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim1, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim1, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM1_Init 2 */
+
+  /* USER CODE END TIM1_Init 2 */
 
 }
 
@@ -367,6 +434,7 @@ static void MX_USART1_UART_Init(void)
   */
 static void MX_GPIO_Init(void)
 {
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
   /* USER CODE BEGIN MX_GPIO_Init_1 */
 
   /* USER CODE END MX_GPIO_Init_1 */
@@ -374,6 +442,16 @@ static void MX_GPIO_Init(void)
   /* GPIO Ports Clock Enable */
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(DS18B20_GPIO_Port, DS18B20_Pin, GPIO_PIN_SET);
+
+  /*Configure GPIO pin : DS18B20_Pin */
+  GPIO_InitStruct.Pin = DS18B20_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_OD;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(DS18B20_GPIO_Port, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
@@ -386,6 +464,11 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 	if (htim->Instance == TIM2) {
 		temp_update = 1;
 	}
+}
+
+void HAL_TIM_OC_DelayElapsedCallback(TIM_HandleTypeDef *htim) {
+	if (htim->Instance != TIM1) return;
+	handle_tim_callback();
 }
 
 static int8_t get_temperature(struct bme280_dev *dev, int8_t *temp)
